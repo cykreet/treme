@@ -57,6 +57,7 @@ Arena :: struct {
 	shaders_count	: int,
 
 	player			: ^Entity,
+	render_tex		: rl.RenderTexture2D,
 
 	run				: bool,
 }
@@ -111,6 +112,14 @@ update :: proc() {
 	} else if rl.IsKeyDown(.D) {
 		a.player.position.x += 200 * f32(a.delta_time)
 	}
+
+	rl.BeginTextureMode(a.render_tex)
+		rl.ClearBackground(rl.BLANK)
+		source	:= a.player.frame_rec
+		dest	:= rl.Rectangle { .0, .0, a.player.frame_rec.width, a.player.frame_rec.height }
+
+		rl.DrawTexturePro(a.player.texture^, source, dest, rl.Vector2 {}, .0, rl.WHITE)
+	rl.EndTextureMode()
 }
 
 draw :: proc() {
@@ -127,10 +136,18 @@ draw :: proc() {
 	}
 
 	shader_outline := a.shaders[0]
+
 	rl.BeginShaderMode(shader_outline)
-
-	rl.DrawTexturePro(a.player.texture^, a.player.frame_rec, dest_rec, a.player.origin, .0, rl.WHITE)
-
+		source_flipped := rl.Rectangle { .0, .0, a.player.frame_rec.width, -a.player.frame_rec.height }
+		// rl.DrawTexturePro(a.player.texture^, a.player.frame_rec, dest_rec, a.player.origin, .0, rl.WHITE)
+		rl.DrawTexturePro(
+			a.render_tex.texture,
+			source_flipped,
+			dest_rec,
+			a.player.origin,
+			.0,
+			rl.WHITE
+		)
 	rl.EndShaderMode()
 
 	if a.delta_time != 0 {
@@ -141,7 +158,7 @@ draw :: proc() {
 	rl.EndDrawing()
 }
 
- post_draw :: proc() {
+post_draw :: proc() {
 	a.current_time = rl.GetTime()	
 	a.update_draw_time = a.current_time - a.previous_time
 	a.delta_time = a.update_draw_time
@@ -161,7 +178,6 @@ game_update :: proc() {
 game_init_window :: proc() {
 	rl.SetConfigFlags({ .WINDOW_RESIZABLE })	
 	rl.InitWindow(1280, 720, "main")
-	rl.SetWindowPosition(200, 200)
 	rl.SetTargetFPS(144)
 	// rl.SetExitKey(nil)
 }
@@ -181,11 +197,10 @@ game_init :: proc() {
 	frame_height := texture_crown.height / 4 // depends on sprite count (for sprite sheets)
 
 	shader_outline := load_shader("outline.frag.glsl")
-	// shader_outline := rl.LoadShader()
 
-	outline_size := 2.0
+	outline_size: f32 = 1.0
 	outline_colour := [4]f32 {1.0, .0, .0, 1.0}
-	texture_size := [2]f32 {f32(frame_width), f32(frame_height)}
+	texture_size := [2]f32 { f32(frame_width), f32(frame_height) } 
 
 	outline_size_loc := rl.GetShaderLocation(shader_outline, "outlineSize")
 	outline_colour_loc := rl.GetShaderLocation(shader_outline, "outlineColor")
@@ -209,6 +224,7 @@ game_init :: proc() {
 
 	a.entities[0] = player
 	a.player = &a.entities[0]
+	a.render_tex = rl.LoadRenderTexture(frame_width + 2, frame_height + 2)
 }
 
 @(export)
