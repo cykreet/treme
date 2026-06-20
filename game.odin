@@ -1,23 +1,31 @@
 package game
 
+import "core:math"
 import "core:fmt"
-// import "core:math/linalg"
+import "core:math/linalg"
 import rl "vendor:raylib"
 
-RESOURCES_DIR :: "resources"
-SHADERS_DIR :: RESOURCES_DIR + "/shaders"
+RESOURCES_DIR		:: "resources"
+SHADERS_DIR			:: RESOURCES_DIR + "/shaders"
 
-PIXEL_WINDOW_HEIGHT :: 180
-TEXTURES_SIZE :: 20
-ENTITIES_SIZE :: 100
-SHADERS_SIZE :: 5
+TEXTURES_SIZE		:: 20
+ENTITIES_SIZE		:: 100
+SHADERS_SIZE		:: 5
 
-SPRITE_SCALE :: 5.0
+SPRITE_SCALE		:: 5.0
+GRID_SIZE_X			:: 20
+GRID_SIZE_Y			:: 10
+GRID_CELL_SIZE		:: 16 * SPRITE_SCALE // sprites are 16x16, could have a variable for this
+GRID_X_MAX			:: GRID_CELL_SIZE * GRID_SIZE_X
+GRID_Y_MAX			:: GRID_CELL_SIZE * GRID_SIZE_Y
 
-BACKGROUND :: rl.Color {16, 16, 15, 255}
+BACKGROUND 			:: rl.Color {16, 16, 15, 255}
+
+MOVE_SPEED			:: 30.0
 
 Position :: struct {
-	position: rl.Vector2,
+	position: [2]int,
+	visual_position: rl.Vector2, // should probably move a lot of this out to SoA
 }
 
 Texture :: struct {
@@ -34,11 +42,15 @@ Texture :: struct {
 Entity :: struct {
 	using p: Position,
 	using t: Texture,
+
+	moving: bool
 }
 
-ShaderType :: enum {
-	Frag,
-	Vert
+MoveDirection :: enum {
+	Up,
+	Down,
+	Left,
+	Right
 }
 
 Arena :: struct {
@@ -92,92 +104,11 @@ store_shader :: proc(shader: rl.Shader) -> ^rl.Shader {
 	return &a.shaders[index]
 }
 
-game_camera :: proc() -> rl.Camera2D {
-	return {
-		zoom = 1.0,
-	}
-}
-
-update :: proc() {
-	if rl.IsKeyDown(.ESCAPE) {
-		a.run = false
-	}
-
-	if rl.IsKeyDown(.W) {
-		a.player.position.y -= 200 * f32(a.delta_time)
-	} else if rl.IsKeyDown(.S) {
-		a.player.position.y += 200 * f32(a.delta_time)
-	} else if rl.IsKeyDown(.A) {
-		a.player.position.x -= 200 * f32(a.delta_time)
-	} else if rl.IsKeyDown(.D) {
-		a.player.position.x += 200 * f32(a.delta_time)
-	}
-
-	rl.BeginTextureMode(a.render_tex)
-		rl.ClearBackground(rl.BLANK)
-		source	:= a.player.frame_rec
-		dest	:= rl.Rectangle { .0, .0, a.player.frame_rec.width, a.player.frame_rec.height }
-
-		rl.DrawTexturePro(a.player.texture^, source, dest, rl.Vector2 {}, .0, rl.WHITE)
-	rl.EndTextureMode()
-}
-
-draw :: proc() {
-	rl.BeginDrawing()
-	rl.ClearBackground(BACKGROUND)
-
-	rl.BeginMode2D(game_camera())
-
-	dest_rec := rl.Rectangle {
-		x = a.player.position.x,
-		y = a.player.position.y,
-		width = a.player.width,
-		height = a.player.height
-	}
-
-	shader_outline := a.shaders[0]
-
-	rl.BeginShaderMode(shader_outline)
-		source_flipped := rl.Rectangle { .0, .0, a.player.frame_rec.width, -a.player.frame_rec.height }
-		// rl.DrawTexturePro(a.player.texture^, a.player.frame_rec, dest_rec, a.player.origin, .0, rl.WHITE)
-		rl.DrawTexturePro(
-			a.render_tex.texture,
-			source_flipped,
-			dest_rec,
-			a.player.origin,
-			.0,
-			rl.WHITE
-		)
-	rl.EndShaderMode()
-
-	if a.delta_time != 0 {
-		rl.DrawText(rl.TextFormat("%i", int(1.0 / a.delta_time)), 10, 10, 20, rl.WHITE)
-	}
-
-	rl.EndMode2D()
-	rl.EndDrawing()
-}
-
-post_draw :: proc() {
-	a.current_time = rl.GetTime()	
-	a.update_draw_time = a.current_time - a.previous_time
-	a.delta_time = a.update_draw_time
-	a.previous_time = a.current_time
-}
-
-@(export)
-game_update :: proc() {
-	update()
-	draw()
-	post_draw()
-
-	free_all(context.temp_allocator)
-}
-
 @(export)
 game_init_window :: proc() {
 	rl.SetConfigFlags({ .WINDOW_RESIZABLE })	
 	rl.InitWindow(1280, 720, "main")
+	rl.SetWindowPosition(200, 0)
 	rl.SetTargetFPS(144)
 	// rl.SetExitKey(nil)
 }
@@ -200,7 +131,7 @@ game_init :: proc() {
 
 	outline_size: f32 = 1.0
 	outline_colour := [4]f32 {1.0, .0, .0, 1.0}
-	texture_size := [2]f32 { f32(frame_width), f32(frame_height) } 
+	texture_size := [2]f32 {f32(frame_width), f32(frame_height)} 
 
 	outline_size_loc := rl.GetShaderLocation(shader_outline, "outlineSize")
 	outline_colour_loc := rl.GetShaderLocation(shader_outline, "outlineColor")
@@ -214,7 +145,8 @@ game_init :: proc() {
 
 	player := Entity {
 		texture = texture_crown,
-		position = { f32(rl.GetScreenWidth() / 2), f32(rl.GetScreenHeight() / 2) },
+		position = { 1, 1 },
+		visual_position = grid_to_world({ 1, 1 }),
 		frame_rec = { .0, .0, f32(frame_width), f32(frame_height) },
 		width = f32(frame_width) * SPRITE_SCALE,
 		height = f32(frame_height) * SPRITE_SCALE,
@@ -224,7 +156,167 @@ game_init :: proc() {
 
 	a.entities[0] = player
 	a.player = &a.entities[0]
+	
+	// todo: don't want this specifically for the player
 	a.render_tex = rl.LoadRenderTexture(frame_width + 2, frame_height + 2)
+}
+
+game_camera :: proc() -> rl.Camera2D {
+	return {
+		zoom = 1.0,
+	}
+}
+
+grid_to_world :: proc(grid_pos: [2]int) -> [2]f32 {
+	return {
+		f32(grid_pos.x) * GRID_CELL_SIZE,
+		f32(grid_pos.y) * GRID_CELL_SIZE,
+	}
+}
+
+world_to_grid :: proc(world_pos: [2]f32) -> [2]int {
+	return {
+		int(math.floor(world_pos.x / GRID_CELL_SIZE)),
+		int(math.floor(world_pos.y / GRID_CELL_SIZE))
+	}
+}
+
+// move_entity :: proc(entity: ^Entity, new_pos: [2]int) {
+		
+// }
+
+move_entity_direction :: proc(entity: ^Entity, direction: MoveDirection) {
+	switch direction {
+	case .Up:
+		delta := [2]int { 0, -1 }
+		entity.position = entity.position + delta
+	case .Down:
+		delta := [2]int { 0, 1 }
+		entity.position = entity.position + delta
+	case .Left:
+		delta := [2]int { -1, 0 }
+		entity.position = entity.position + delta
+	case .Right:
+		delta := [2]int { 1, 0 }
+		entity.position = entity.position + delta
+	}
+}
+
+update :: proc() {
+	if rl.IsKeyDown(.ESCAPE) do a.run = false
+
+	// todo: does not currently support diagonals
+	if !a.player.moving {
+		if rl.IsKeyDown(.W) {
+			a.player.moving = true
+			move_entity_direction(a.player, MoveDirection.Up)
+		} else if rl.IsKeyDown(.S) {
+			a.player.moving = true
+			move_entity_direction(a.player, MoveDirection.Down)
+		} else if rl.IsKeyDown(.A) {
+			a.player.moving = true
+			move_entity_direction(a.player, MoveDirection.Left)
+		} else if rl.IsKeyDown(.D) {
+			a.player.moving = true
+			move_entity_direction(a.player, MoveDirection.Right)
+		}
+	}
+
+	// todo: this should also be more generic to entities 
+	if a.player.moving {
+		// lerp between current and target positions
+		target_grid_pos := grid_to_world(a.player.position)
+		t: f32 = 1.0 - linalg.exp(-MOVE_SPEED * f32(a.delta_time))
+		
+		pos_diff := target_grid_pos - a.player.visual_position
+		diff_length := math.sqrt(math.pow(pos_diff.x, 2) + math.pow(pos_diff.y, 2))
+
+		if diff_length <= .1 {
+			a.player.moving = false
+			a.player.visual_position = target_grid_pos	
+		} else {
+			a.player.visual_position = a.player.visual_position + pos_diff * t
+		}
+	}
+
+	rl.BeginTextureMode(a.render_tex)
+	rl.ClearBackground(rl.BLANK)
+
+	source	:= a.player.frame_rec
+	dest	:= rl.Rectangle { .0, .0, a.player.frame_rec.width, a.player.frame_rec.height }
+
+	rl.DrawTexturePro(a.player.texture^, source, dest, rl.Vector2 {}, .0, rl.WHITE)
+	rl.EndTextureMode()
+}
+
+draw :: proc() {
+	rl.BeginDrawing()
+	rl.ClearBackground(BACKGROUND)
+
+	rl.BeginMode2D(game_camera())
+
+	for x: i32 = 0; x <= GRID_X_MAX; x += GRID_CELL_SIZE * 4 {
+		rl.DrawLine(x, 0, x, GRID_Y_MAX, rl.RED)
+		rl.DrawLine(x + GRID_CELL_SIZE, 0, x + GRID_CELL_SIZE, GRID_Y_MAX, rl.RED)
+		rl.DrawLine(x + (GRID_CELL_SIZE * 2), 0, x + (GRID_CELL_SIZE * 2), GRID_Y_MAX, rl.RED)
+		rl.DrawLine(x + (GRID_CELL_SIZE * 3), 0, x + (GRID_CELL_SIZE * 3), GRID_Y_MAX, rl.RED)
+	}
+
+	for y: i32 = 0; y <= GRID_Y_MAX; y += GRID_CELL_SIZE * 4 {
+		rl.DrawLine(0, y, GRID_X_MAX, y, rl.RED)
+		rl.DrawLine(0, y + GRID_CELL_SIZE, GRID_X_MAX, y + GRID_CELL_SIZE, rl.RED)
+		rl.DrawLine(0, y + (GRID_CELL_SIZE * 2), GRID_X_MAX, y + (GRID_CELL_SIZE * 2), rl.RED)
+		rl.DrawLine(0, y + (GRID_CELL_SIZE * 3), GRID_X_MAX, y + (GRID_CELL_SIZE * 3), rl.RED)
+	}
+
+	dest_rec := rl.Rectangle {
+		x = a.player.visual_position.x,
+		y = a.player.visual_position.y,
+		width = a.player.width,
+		height = a.player.height
+	}
+
+	shader_outline := a.shaders[0]
+	rl.BeginShaderMode(shader_outline)
+	source_flipped := rl.Rectangle { .0, .0, a.player.frame_rec.width, -a.player.frame_rec.height }
+	// rl.DrawTexturePro(a.player.texture^, a.player.frame_rec, dest_rec, a.player.origin, .0, rl.WHITE)
+	rl.DrawTexturePro(
+		a.render_tex.texture,
+		source_flipped,
+		dest_rec,
+		a.player.origin,
+		.0,
+		rl.WHITE
+	)
+	rl.EndShaderMode()
+
+	if a.delta_time != 0 {
+		rl.DrawText(rl.TextFormat("%i", int(1.0 / a.delta_time)), 10, 10, 20, rl.WHITE)
+	}
+
+	rl.DrawText(rl.TextFormat("grid: %i", a.player.position), 10, 30, 20, rl.WHITE)
+	rl.DrawText(rl.TextFormat("world pos: %f", a.player.visual_position), 10, 50, 20, rl.WHITE)
+
+	rl.DrawCircle(i32(dest_rec.x), i32(dest_rec.y), 5.0, rl.GREEN)
+
+	rl.EndMode2D()
+	rl.EndDrawing()
+}
+
+post_draw :: proc() {
+	a.current_time = rl.GetTime()	
+	a.update_draw_time = a.current_time - a.previous_time
+	a.delta_time = a.update_draw_time
+	a.previous_time = a.current_time
+}
+
+@(export)
+game_update :: proc() {
+	update()
+	draw()
+	post_draw()
+
+	free_all(context.temp_allocator)
 }
 
 @(export)
