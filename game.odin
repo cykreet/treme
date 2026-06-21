@@ -24,12 +24,13 @@ BACKGROUND 			:: rl.Color {16, 16, 15, 255}
 MOVE_SPEED			:: 30.0
 
 Position :: struct {
-	position: [2]int,
-	visual_position: rl.Vector2, // should probably move a lot of this out to SoA
+	grid_pos: [2]int,
+	world_pos: rl.Vector2, // should probably move a lot of this out to SoA
 }
 
 Texture :: struct {
 	texture: ^rl.Texture,
+	render_tex: rl.RenderTexture2D,
 	frame_rec: rl.Rectangle,
 	frame: i32,
 	origin: rl.Vector2,
@@ -40,10 +41,10 @@ Texture :: struct {
 }
 
 Entity :: struct {
+	id: int,
+	moving: bool,
 	using p: Position,
 	using t: Texture,
-
-	moving: bool
 }
 
 MoveDirection :: enum {
@@ -61,6 +62,8 @@ Arena :: struct {
 	// fixed frame rates?
 	// wait_time		: f64,
 
+	camera			: rl.Camera2D,
+
 	textures		: [TEXTURES_SIZE]rl.Texture,
 	entities		: [ENTITIES_SIZE]Entity,
 	shaders			: [SHADERS_SIZE]rl.Shader,
@@ -68,8 +71,9 @@ Arena :: struct {
 	entities_count	: int,
 	shaders_count	: int,
 
+	entities_by_id	: map[int]^Entity,
+	grid_occupancy	: map[[2]int]int,
 	player			: ^Entity,
-	render_tex		: rl.RenderTexture2D,
 
 	run				: bool,
 }
@@ -104,6 +108,24 @@ store_shader :: proc(shader: rl.Shader) -> ^rl.Shader {
 	return &a.shaders[index]
 }
 
+register_entity :: proc(entity: Entity) -> ^Entity {
+	entity := entity
+
+	initial_count := a.entities_count
+	new_count := a.entities_count + 1
+	entity.id = new_count
+
+	a.entities[initial_count] = entity
+	a.entities_count = new_count
+	a.entities_by_id[entity.id] = &a.entities[initial_count]
+
+	// todo: should probably move this out to somewhere else
+	a.grid_occupancy[entity.grid_pos] = entity.id
+
+	fmt.printfln("registered entity with id %i", entity.id)
+	return &a.entities[initial_count]
+}
+
 @(export)
 game_init_window :: proc() {
 	rl.SetConfigFlags({ .WINDOW_RESIZABLE })	
@@ -120,6 +142,7 @@ game_init :: proc() {
 		run = true,
 		entities_count = 0,
 		textures_count = 0,
+		camera = rl.Camera2D { zoom = 1.0 }
 	}
 
 	texture_crown := load_texture("plants/crown/crown.png")
@@ -145,26 +168,23 @@ game_init :: proc() {
 
 	player := Entity {
 		texture = texture_crown,
-		position = { 1, 1 },
-		visual_position = grid_to_world({ 1, 1 }),
+		render_tex = rl.LoadRenderTexture(frame_width + 2, frame_height + 2),
+		grid_pos = { 1, 1 },
+		world_pos = grid_to_world({ 1, 1 }),
 		frame_rec = { .0, .0, f32(frame_width), f32(frame_height) },
 		width = f32(frame_width) * SPRITE_SCALE,
 		height = f32(frame_height) * SPRITE_SCALE,
-		// set origin of player texture to center of texture
-		origin = { f32(frame_width), f32(frame_height) }
+		origin = { .0, .0 }
 	}
 
-	a.entities[0] = player
-	a.player = &a.entities[0]
-	
-	// todo: don't want this specifically for the player
-	a.render_tex = rl.LoadRenderTexture(frame_width + 2, frame_height + 2)
-}
+	player_entity := register_entity(player)
+	a.player = player_entity
 
-game_camera :: proc() -> rl.Camera2D {
-	return {
-		zoom = 1.0,
-	}
+	// duplicate player entity for testing
+	test_entity := player_entity^
+	test_entity.grid_pos.x += 1
+	test_entity.world_pos = grid_to_world(test_entity.grid_pos)
+	register_entity(test_entity)
 }
 
 grid_to_world :: proc(grid_pos: [2]int) -> [2]f32 {
@@ -181,25 +201,37 @@ world_to_grid :: proc(world_pos: [2]f32) -> [2]int {
 	}
 }
 
-// move_entity :: proc(entity: ^Entity, new_pos: [2]int) {
-		
-// }
-
 move_entity_direction :: proc(entity: ^Entity, direction: MoveDirection) {
+	entity.moving = true
+
+	delta: [2]int
+
 	switch direction {
 	case .Up:
-		delta := [2]int { 0, -1 }
-		entity.position = entity.position + delta
+		delta = [2]int { 0, -1 }
 	case .Down:
-		delta := [2]int { 0, 1 }
-		entity.position = entity.position + delta
+		delta = [2]int { 0, 1 }
 	case .Left:
-		delta := [2]int { -1, 0 }
-		entity.position = entity.position + delta
+		delta = [2]int { -1, 0 }
 	case .Right:
-		delta := [2]int { 1, 0 }
-		entity.position = entity.position + delta
+		delta = [2]int { 1, 0 }
 	}
+
+	target_pos := entity.grid_pos + delta
+	target_entity_id, ok := a.grid_occupancy[target_pos]
+
+	if ok { 
+		target_entity := a.entities_by_id[target_entity_id]	
+		target_entity.moving = true
+		target_entity.grid_pos += delta
+
+		a.grid_occupancy[target_entity.grid_pos] = target_entity_id
+	}
+
+	delete_key(&a.grid_occupancy, entity.grid_pos)
+
+	entity.grid_pos = target_pos
+	a.grid_occupancy[target_pos] = entity.id
 }
 
 update :: proc() {
@@ -208,38 +240,44 @@ update :: proc() {
 	// todo: does not currently support diagonals
 	if !a.player.moving {
 		if rl.IsKeyDown(.W) {
-			a.player.moving = true
 			move_entity_direction(a.player, MoveDirection.Up)
 		} else if rl.IsKeyDown(.S) {
-			a.player.moving = true
 			move_entity_direction(a.player, MoveDirection.Down)
 		} else if rl.IsKeyDown(.A) {
-			a.player.moving = true
 			move_entity_direction(a.player, MoveDirection.Left)
 		} else if rl.IsKeyDown(.D) {
-			a.player.moving = true
 			move_entity_direction(a.player, MoveDirection.Right)
 		}
 	}
 
-	// todo: this should also be more generic to entities 
-	if a.player.moving {
-		// lerp between current and target positions
-		target_grid_pos := grid_to_world(a.player.position)
-		t: f32 = 1.0 - linalg.exp(-MOVE_SPEED * f32(a.delta_time))
-		
-		pos_diff := target_grid_pos - a.player.visual_position
-		diff_length := math.sqrt(math.pow(pos_diff.x, 2) + math.pow(pos_diff.y, 2))
+	// this will probably break
+	move_speed: f32 = MOVE_SPEED * 2.0 if rl.IsKeyDown(.LEFT_SHIFT) else MOVE_SPEED
+	t: f32 = 1.0 - linalg.exp(-move_speed * f32(a.delta_time))
 
-		if diff_length <= .1 {
-			a.player.moving = false
-			a.player.visual_position = target_grid_pos	
-		} else {
-			a.player.visual_position = a.player.visual_position + pos_diff * t
+	for i := 0; i <= a.entities_count - 1; i += 1 {
+		entity := &a.entities[i]
+
+		if entity.moving {
+			// lerp between current and target positions
+			target_grid_pos := grid_to_world(entity.grid_pos)
+
+			pos_diff := target_grid_pos - entity.world_pos
+			diff_length := math.sqrt(math.pow(pos_diff.x, 2.0) + math.pow(pos_diff.y, 2.0))
+
+			// set the visual position to the target position when it's close enough
+			if diff_length <= .1 {
+				entity.moving = false
+				entity.world_pos = target_grid_pos
+			} else {
+				entity.world_pos = entity.world_pos + pos_diff * t
+			}
 		}
 	}
 
-	rl.BeginTextureMode(a.render_tex)
+	// since we're using sprite sheets, in a regular DrawTexturePro call with the texture,
+	// the shader would receive the entire sprite sheet texture. so instead we draw the texture 
+	// as it would be rendered within the frame rectangle, then apply the shader to that texture
+	rl.BeginTextureMode(a.player.render_tex)
 	rl.ClearBackground(rl.BLANK)
 
 	source	:= a.player.frame_rec
@@ -253,7 +291,7 @@ draw :: proc() {
 	rl.BeginDrawing()
 	rl.ClearBackground(BACKGROUND)
 
-	rl.BeginMode2D(game_camera())
+	rl.BeginMode2D(a.camera)
 
 	for x: i32 = 0; x <= GRID_X_MAX; x += GRID_CELL_SIZE * 4 {
 		rl.DrawLine(x, 0, x, GRID_Y_MAX, rl.RED)
@@ -269,35 +307,39 @@ draw :: proc() {
 		rl.DrawLine(0, y + (GRID_CELL_SIZE * 3), GRID_X_MAX, y + (GRID_CELL_SIZE * 3), rl.RED)
 	}
 
-	dest_rec := rl.Rectangle {
-		x = a.player.visual_position.x,
-		y = a.player.visual_position.y,
-		width = a.player.width,
-		height = a.player.height
-	}
+	// shader_outline := a.shaders[0]
+	// rl.BeginShaderMode(shader_outline)
 
-	shader_outline := a.shaders[0]
-	rl.BeginShaderMode(shader_outline)
-	source_flipped := rl.Rectangle { .0, .0, a.player.frame_rec.width, -a.player.frame_rec.height }
-	// rl.DrawTexturePro(a.player.texture^, a.player.frame_rec, dest_rec, a.player.origin, .0, rl.WHITE)
-	rl.DrawTexturePro(
-		a.render_tex.texture,
-		source_flipped,
-		dest_rec,
-		a.player.origin,
-		.0,
-		rl.WHITE
-	)
-	rl.EndShaderMode()
+	for i := 0; i <= a.entities_count - 1; i += 1 {
+		entity := &a.entities[i]
+		dest_rec := rl.Rectangle {
+			x = entity.world_pos.x,
+			y = entity.world_pos.y,
+			width = entity.width,
+			height = entity.height
+		}
+
+		source_flipped := rl.Rectangle { .0, .0, entity.frame_rec.width, -entity.frame_rec.height }
+		rl.DrawTexturePro(
+			entity.render_tex.texture,
+			source_flipped,
+			dest_rec,
+			entity.origin,
+			.0,
+			rl.WHITE
+		)
+
+		rl.DrawCircle(i32(dest_rec.x), i32(dest_rec.y), 3.0, rl.RED)
+	}			
+
+	// rl.EndShaderMode()
 
 	if a.delta_time != 0 {
 		rl.DrawText(rl.TextFormat("%i", int(1.0 / a.delta_time)), 10, 10, 20, rl.WHITE)
 	}
 
-	rl.DrawText(rl.TextFormat("grid: %i", a.player.position), 10, 30, 20, rl.WHITE)
-	rl.DrawText(rl.TextFormat("world pos: %f", a.player.visual_position), 10, 50, 20, rl.WHITE)
-
-	rl.DrawCircle(i32(dest_rec.x), i32(dest_rec.y), 5.0, rl.GREEN)
+	rl.DrawText(rl.TextFormat("grid: %i", a.player.grid_pos), 10, 30, 20, rl.WHITE)
+	rl.DrawText(rl.TextFormat("world pos: %f", a.player.world_pos), 10, 50, 20, rl.WHITE)
 
 	rl.EndMode2D()
 	rl.EndDrawing()
